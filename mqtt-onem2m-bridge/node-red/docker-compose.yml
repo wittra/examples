@@ -1,0 +1,47 @@
+# Its own project name: the OPC UA bridge's folder is also called node-red.
+name: mqtt-onem2m-bridge
+
+services:
+  node-red:
+    image: nodered/node-red:4.1.16-22
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1881:1880" # editor, reachable from this machine only (the OPC UA bridge uses 1880)
+    environment:
+      FLOWS: /opt/bridge/flows.json # the flow from git, mounted below; a deploy writes it back
+      NODE_PATH: /usr/src/node-red/node_modules # lets check.js load the image's mqtt package
+      EDITOR_USER: ${EDITOR_USER:-}
+      EDITOR_PASS: ${EDITOR_PASS:-}
+      MQTT_URL: ${MQTT_URL:-mqtt://mosquitto:1883}
+      MQTT_USER: ${MQTT_USER:-}
+      MQTT_PASS: ${MQTT_PASS:-}
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-}
+      MQTT_TOPIC: ${MQTT_TOPIC:-onprem/#}
+      SENSORS: ${SENSORS:-}
+      CSE_URL: ${CSE_URL:-http://acme:8080/cse-in}
+      ORIGINATOR: ${ORIGINATOR:-Cwittra}
+      AE_NAME: ${AE_NAME:-wittra}
+      APP_ID: ${APP_ID:-Nwittra}
+      ONEM2M_RVI: ${ONEM2M_RVI:-3}
+    volumes:
+      - data:/data
+      - ./scripts:/opt/bridge # flow and check script, from git: writable, so deploys land in git
+      - ./scripts/flows_cred.json:/data/flows_cred.json:ro # Node-RED reads credentials from its user dir only
+      - ./scripts/settings.js:/data/settings.js:ro # the default settings path, which the image's health check reads too
+
+  # Lab: docker compose --profile lab up -d
+  mosquitto:
+    image: eclipse-mosquitto:2.0.20
+    profiles: [lab]
+    command: mosquitto -c /mosquitto-no-auth.conf
+
+  # Stand-in for CCSP: ACME, an open-source oneM2M CSE. Keeps its data only until the container is recreated.
+  acme:
+    image: ankraft/acme-onem2m-cse@sha256:7efba43c9afcc757f714ad76f7e5947d186e8868ff56465f8879e7e9707dcba4
+    platform: linux/amd64 # the only platform it is published for
+    profiles: [lab]
+    ports:
+      - "127.0.0.1:8080:8080" # oneM2M over HTTP
+
+volumes:
+  data:

@@ -1,0 +1,6 @@
+{
+    "8a28482770398cfc": {
+        "user": "${MQTT_USER}",
+        "password": "${MQTT_PASS}"
+    }
+}

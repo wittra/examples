@@ -1,0 +1,239 @@
+[
+    {
+        "id": "16a8b55293e1f820",
+        "type": "tab",
+        "label": "oneM2M bridge",
+        "disabled": false,
+        "info": "",
+        "env": []
+    },
+    {
+        "id": "8a28482770398cfc",
+        "type": "mqtt-broker",
+        "name": "MQTT Wittra Broker",
+        "broker": "${MQTT_URL}",
+        "port": "",
+        "tls": "",
+        "clientid": "${MQTT_CLIENT_ID}",
+        "autoConnect": true,
+        "usetls": false,
+        "protocolVersion": 4,
+        "keepalive": 60,
+        "cleansession": true,
+        "autoUnsubscribe": true,
+        "birthTopic": "",
+        "birthQos": "0",
+        "birthRetain": "false",
+        "birthPayload": "",
+        "birthMsg": {},
+        "closeTopic": "",
+        "closeQos": "0",
+        "closeRetain": "false",
+        "closePayload": "",
+        "closeMsg": {},
+        "willTopic": "",
+        "willQos": "0",
+        "willRetain": "false",
+        "willPayload": "",
+        "willMsg": {},
+        "userProps": "",
+        "sessionExpiry": ""
+    },
+    {
+        "id": "a6e2018621b1766d",
+        "type": "mqtt in",
+        "z": "16a8b55293e1f820",
+        "name": "Wittra telemetry",
+        "topic": "${MQTT_TOPIC}",
+        "qos": "1",
+        "datatype": "auto-detect",
+        "broker": "8a28482770398cfc",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 140,
+        "y": 120,
+        "wires": [
+            [
+                "f9e7f36f6ac0bdd0",
+                "f7373e2cbf3400cf"
+            ]
+        ]
+    },
+    {
+        "id": "f7373e2cbf3400cf",
+        "type": "debug",
+        "z": "16a8b55293e1f820",
+        "name": "received",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 330,
+        "y": 60,
+        "wires": []
+    },
+    {
+        "id": "f9e7f36f6ac0bdd0",
+        "type": "function",
+        "z": "16a8b55293e1f820",
+        "name": "parse",
+        "func": "// Wittra telemetry in; one message per device and message type out, with\n// msg.device, msg.type and msg.payload = that type's fields and timestamp.\n//\n// Reads both feed formats:\n//   cloud MQTT connector:\n//   { \"projectId\": \"...\", \"deviceId\": \"DEVICEID1234\",\n//     \"payload\": { \"wittra-tag-uptime\": {\n//         \"timestamp\": \"2026-10-19T10:55:47.329Z\",\n//         \"uptime\": { \"value\": 1026007, \"unit\": \"SECOND\" } } } }\n//\n//   on-prem gateways, topic onprem/DEVICEID1234 (the device ID is only in the topic):\n//   { \"wittra-tag-uptime\": {\n//       \"timestamp\": \"2026-10-19T10:55:47.329Z\",\n//       \"uptime\": { \"value\": 1026007, \"unit\": \"SECOND\" } } }\n//\n// SENSORS limits which message types are sent: comma-separated names, a trailing *\n// matches a prefix (e.g. \"LAN-MIOTY-*,wittra-tag-battery\"). Empty sends all.\n\nlet message = msg.payload;\nif (Buffer.isBuffer(message)) {\n    message = message.toString();\n}\nif (typeof message === \"string\") {\n    try {\n        message = JSON.parse(message);\n    } catch (e) {\n        message = null;\n    }\n}\n\nlet device = null;\nlet payload = null;\nif (message && message.deviceId && message.payload && typeof message.payload === \"object\") {\n    // Cloud format. A project-level message (e.g. wittra-kpi-drssi) uses the\n    // project ID as its deviceId: it is not a device, so skip it.\n    if (message.deviceId === message.projectId) {\n        return null;\n    }\n    device = String(message.deviceId);\n    payload = message.payload;\n} else if (message && typeof message === \"object\" && !Array.isArray(message) &&\n    Object.values(message).some((v) => v && typeof v === \"object\" && \"timestamp\" in v)) {\n    // On-prem format: the device ID is the last level of the topic.\n    device = String(msg.topic || \"\").split(\"/\").pop();\n    payload = message;\n}\n\n// Device IDs and message types become oneM2M resource names and URL path segments.\nconst safe = (name) => /^[\\w.~-]+$/.test(name) && name !== \".\" && name !== \"..\";\n\nif (!device || !payload || !safe(device)) {\n    const skipped = (context.get(\"skipped\") || 0) + 1;\n    context.set(\"skipped\", skipped);\n    node.status({ fill: \"yellow\", shape: \"ring\", text: \"skipped \" + skipped + \" non-telemetry messages\" });\n    return null;\n}\n\nconst allow = (env.get(\"SENSORS\") || \"\").split(\",\").map((s) => s.trim()).filter(Boolean);\nconst wanted = (type) => !allow.length || allow.some((p) => (p.endsWith(\"*\") ? type.startsWith(p.slice(0, -1)) : type === p));\n\nconst out = [];\nfor (const [type, reading] of Object.entries(payload)) {\n    if (safe(type) && wanted(type) && reading && typeof reading === \"object\" && !Array.isArray(reading)) {\n        out.push({ topic: msg.topic, device, type, payload: reading });\n    }\n}\nreturn [out];\n",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 320,
+        "y": 120,
+        "wires": [
+            [
+                "e818c61ae869080d"
+            ]
+        ]
+    },
+    {
+        "id": "e818c61ae869080d",
+        "type": "function",
+        "z": "16a8b55293e1f820",
+        "name": "to oneM2M",
+        "func": "// Sends a reading to the oneM2M CSE as a series of requests, one at a time:\n// \"send\" makes each request and \"handle response\" decides what comes next.\n//\n// Resources, under the CSE base in CSE_URL:\n//   <AE_NAME>                this bridge's AE, registered on first use\n//     <device>               a container per device\n//       <message type>       a container per message type\n//         <contentInstance>  one per reading; con = the reading as JSON\n//\n// Resources the bridge has made (or found) are remembered in flow context, so a\n// reading for a device and message type it has seen before is a single request.\n\nconst base = String(env.get(\"CSE_URL\") || \"\").replace(/\\/+$/, \"\");\nconst ae = env.get(\"AE_NAME\") || \"wittra\";\nconst rvi = env.get(\"ONEM2M_RVI\") || \"3\";\n\nif (!msg.steps) {\n    // A new reading, or \"handle response\" asked to start over (msg.reading is kept for that).\n    if (msg.reading === undefined) {\n        msg.reading = msg.payload;\n    }\n    const created = flow.get(\"created\") || {};\n    const path = [ae, msg.device, msg.type];\n    msg.steps = [];\n    path.forEach((name, i) => {\n        const key = path.slice(0, i + 1).join(\"/\");\n        if (created[key]) {\n            return;\n        }\n        msg.steps.push(i === 0\n            ? { key, parent: [], ty: 2, body: { \"m2m:ae\": { rn: name, api: env.get(\"APP_ID\") || \"Nwittra\", rr: false, srv: [rvi] } } }\n            : { key, parent: path.slice(0, i), ty: 3, body: { \"m2m:cnt\": { rn: name } } });\n    });\n    msg.steps.push({ parent: path, ty: 4, body: { \"m2m:cin\": { cnf: \"application/json:0\", con: JSON.stringify(msg.reading) } } });\n}\n\nconst step = msg.steps[0];\nmsg.method = \"POST\";\nmsg.url = [base, ...step.parent.map(encodeURIComponent)].join(\"/\");\nmsg.headers = {\n    \"X-M2M-Origin\": env.get(\"ORIGINATOR\") || \"Cwittra\",\n    \"X-M2M-RI\": Date.now().toString(36) + Math.random().toString(36).slice(2, 8),\n    \"X-M2M-RVI\": rvi,\n    \"Content-Type\": \"application/json;ty=\" + step.ty,\n    \"Accept\": \"application/json\",\n};\nmsg.payload = JSON.stringify(step.body);\nreturn msg;\n",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 480,
+        "y": 120,
+        "wires": [
+            [
+                "f54fbda773c8f781"
+            ]
+        ]
+    },
+    {
+        "id": "f54fbda773c8f781",
+        "type": "http request",
+        "z": "16a8b55293e1f820",
+        "name": "send",
+        "method": "use",
+        "ret": "obj",
+        "paytoqs": "ignore",
+        "url": "",
+        "tls": "",
+        "persist": false,
+        "proxy": "",
+        "insecureHTTPParser": false,
+        "authType": "",
+        "senderr": false,
+        "headers": [],
+        "x": 650,
+        "y": 120,
+        "wires": [
+            [
+                "4a454be92df271a7"
+            ]
+        ]
+    },
+    {
+        "id": "4a454be92df271a7",
+        "type": "function",
+        "z": "16a8b55293e1f820",
+        "name": "handle response",
+        "func": "// Decides what happens after each request to the CSE.\n// Outputs: 1 next request for this reading, 2 retry later, 3 stored, 4 failed.\nconst MAX_ATTEMPTS = 6; // retries after 2, 4, 8, 16 and 32 s: about a minute\n// ponytail: a reading is dropped once the CSE has been unreachable for about a minute;\n// add a persistent queue if the pilot has to ride out longer outages.\n\nconst step = msg.steps[0];\nconst rsc = Number((msg.headers || {})[\"x-m2m-rsc\"]); // oneM2M response status code; NaN without a oneM2M reply\n\nconst ok = (rsc >= 2000 && rsc < 3000) ||\n    // The AE or a container already exists (4105), or the CSE already has our AE registered (4117)\n    (step.ty !== 4 && (rsc === 4105 || rsc === 4117));\n\nfunction count(name) {\n    context.set(name, (context.get(name) || 0) + 1);\n    const failed = context.get(\"failed\") || 0;\n    node.status({ fill: failed ? \"red\" : \"green\", shape: \"dot\", text: `stored ${context.get(\"stored\") || 0}, failed ${failed}` });\n}\n\nif (ok) {\n    if (step.key) {\n        const created = flow.get(\"created\") || {};\n        created[step.key] = true;\n        flow.set(\"created\", created);\n    }\n    msg.steps.shift();\n    msg.attempt = 0;\n    if (msg.steps.length) {\n        return [msg, null, null, null];\n    }\n    count(\"stored\");\n    msg.payload = msg.reading;\n    return [null, null, msg, null];\n}\n\nif (rsc === 4004 && !msg.restarted) {\n    // A parent resource is gone, e.g. the CSE was reset: forget what we made and start over, once.\n    flow.set(\"created\", {});\n    delete msg.steps;\n    msg.restarted = true;\n    return [msg, null, null, null];\n}\n\n// No answer, or a server-side error: send the same request again later.\nconst serverSide = Number.isNaN(rsc) ? !(msg.statusCode < 500) : rsc >= 5000;\nmsg.attempt = (msg.attempt || 0) + 1;\nif (serverSide && msg.attempt < MAX_ATTEMPTS) {\n    msg.delay = 1000 * 2 ** msg.attempt;\n    node.status({ fill: \"yellow\", shape: \"ring\", text: `retrying in ${msg.delay / 1000} s: ${msg.statusCode}` });\n    return [null, msg, null, null];\n}\n\ncount(\"failed\");\nnode.warn(`not stored ${msg.device}/${msg.type}: ${msg.statusCode} ${JSON.stringify(msg.payload)}`);\nreturn [null, null, null, msg];\n",
+        "outputs": 4,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 830,
+        "y": 120,
+        "wires": [
+            [
+                "e818c61ae869080d"
+            ],
+            [
+                "601023d1f05b072a"
+            ],
+            [
+                "886c7c0e9fd6a702"
+            ],
+            [
+                "82820520421eb990"
+            ]
+        ],
+        "outputLabels": [
+            "next",
+            "retry",
+            "stored",
+            "failed"
+        ]
+    },
+    {
+        "id": "601023d1f05b072a",
+        "type": "delay",
+        "z": "16a8b55293e1f820",
+        "name": "wait to retry",
+        "pauseType": "delayv",
+        "timeout": "2",
+        "timeoutUnits": "seconds",
+        "rate": "1",
+        "nbRateUnits": "1",
+        "rateUnits": "second",
+        "randomFirst": "1",
+        "randomLast": "5",
+        "randomUnits": "seconds",
+        "drop": false,
+        "allowrate": false,
+        "outputs": 1,
+        "x": 660,
+        "y": 220,
+        "wires": [
+            [
+                "e818c61ae869080d"
+            ]
+        ]
+    },
+    {
+        "id": "886c7c0e9fd6a702",
+        "type": "debug",
+        "z": "16a8b55293e1f820",
+        "name": "stored",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 1050,
+        "y": 100,
+        "wires": []
+    },
+    {
+        "id": "82820520421eb990",
+        "type": "debug",
+        "z": "16a8b55293e1f820",
+        "name": "failed",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 1050,
+        "y": 160,
+        "wires": []
+    }
+]
